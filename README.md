@@ -1,29 +1,37 @@
 # EvA-MC
 
-**Medical time-series classification with whole channels missing**
+**Evidence-Aware Medical Time Series Classification under Whole-Channel Missingness**
 
-EvA-MC classifies multichannel EEG and ECG windows when some electrodes or leads are unavailable for the entire window. The input has shape `[batch, time, channels]`. A Boolean mask of shape `[batch, channels]` marks observed channels with `True`. Each sample must have at least one observed channel.
+EvA-MC classifies EEG and ECG windows when one or more electrodes or leads are unavailable for the entire recording window. It uses class predictions to refine missing signals, pools features from observed channels and adjusts the contribution of temporal features for each sample.
 
-| Component | What it does | Implementation |
-| --- | --- | --- |
-| DEC | Uses class scores before and after initial repair to predict a bounded residual on missing channels. The full training variant also uses a margin loss. | [dec.py](models/modules/dec.py) |
-| OSP | Averages channel tokens over observed channels. | [osp.py](models/modules/osp.py) |
-| RBR | Scales the temporal features by the observed-channel fraction before adding them to the channel features. | [rbr.py](models/modules/rbr.py) |
+[Setup](#setup) · [Data and checkpoints](#data-and-checkpoints) · [Train and evaluate](#train-and-evaluate) · [Figure 2](#figure-2) · [Additional studies](#additional-studies) · [Citation](#citation)
 
-The main APAVA and ADFTD paths use both branches. PTB interpolates channel features. PTB-XL uses temporal features alone. The P300 study has its own training and evaluation code.
+> **Before training**  
+> The four main experiments start from a trained TeCh backbone. This repository includes the downstream training and evaluation code. Obtain preprocessed data and a compatible clean backbone checkpoint for each dataset and seed separately. The command previews and CPU tests below work without either.
 
-## Quick start
+## How it works
 
-Use Python 3.10 and run commands from the project root. These previews use only the standard library and require no data, checkpoints or GPU.
+Each input has shape `[batch, time, channels]`. A Boolean mask of shape `[batch, channels]` marks observed channels as `True`. The mask stays constant over time. Each sample must retain at least one observed channel.
+
+| Question                                                     | Component                    | Mechanism                                                    |
+| ------------------------------------------------------------ | ---------------------------- | ------------------------------------------------------------ |
+| Which signal corrections help classification?                | [DEC](models/modules/dec.py) | Class scores before and after initial repair, their difference and the observed fraction guide a bounded correction to missing channels. The full variant also trains with a margin recovery loss. |
+| Which tokens should contribute to the channel representation? | [OSP](models/modules/osp.py) | The pooling step sums observed channel tokens and divides by the number of observed channels. |
+| How much should the temporal branch contribute?              | [RBR](models/modules/rbr.py) | For each sample, the observed fraction scales the temporal features before addition to the channel features. |
+
+APAVA and ADFTD use both branches. PTB interpolates between observed and compensated channel features. PTB-XL uses the temporal branch alone. The [P300 study](#p300) has a separate training and evaluation pipeline.
+
+## Setup
+
+Use Python 3.10. Run all commands from the repository root. These commands use only the standard library to list studies and preview the main training and evaluation commands.
 
 ~~~bash
 python run.py study
 python run.py train --dataset APAVA --seed 42 --dry-run
 python run.py test --dataset APAVA --seed 42 --dry-run
-python run.py study structured-10 --dry-run
 ~~~
 
-For training, create a virtual environment and choose a PyTorch build compatible with your machine. The dependency files list packages without locking versions.
+For the CPU tests and experiments, install a PyTorch build suitable for your hardware. The examples use Bash. The dependency files do not pin versions.
 
 ~~~bash
 python -m venv .venv
@@ -32,25 +40,27 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -p 'test_*.py'
 ~~~
 
-The tests use small CPU tensors. Install `requirements-optional.txt` for the additional packages detected in study scripts. External models may need their own environments.
+The [tests](tests/test_modules.py) check masking, pooling, branch weighting and the margin loss using synthetic tensors. For P300 preparation or profiling, also run `python -m pip install -r requirements-optional.txt`. External baselines may need separate environments.
 
-## Inputs for the four main datasets
+## Data and checkpoints
 
-Obtain the data and compatible TeCh checkpoints separately. See [TeCh](https://github.com/Levi-Ackman/TeCh) and [Medformer](https://github.com/DL4mHealth/Medformer) for upstream preparation information. The loaders expect preprocessed NumPy arrays. Keep the natural file order aligned with the label rows and the subject splits in [data_loader.py](data_provider/data_loader.py).
+Use `APAVA` and `ADFTD` for EEG, or `PTB` and `PTB-XL` for ECG. See [TeCh](https://github.com/Levi-Ackman/TeCh) and [Medformer](https://github.com/DL4mHealth/Medformer) for upstream data preparation and training resources.
 
-Use `APAVA`, `ADFTD`, `PTB` or `PTB-XL` for `<dataset>`. Replace `<seed>` with the training seed.
+| Path relative to the repository root                    | Expected contents                                            |
+| ------------------------------------------------------- | ------------------------------------------------------------ |
+| `dataset/<dataset>/Feature/`                            | One NumPy file per subject, with windows shaped `[time, channels]` |
+| `dataset/<dataset>/Label/label.npy`                     | One row per subject, with the class index in column 1 and subject ID in column 2 |
+| `saved_checkpoints/<dataset>_TeCh_seed<seed>_clean.pth` | A compatible backbone trained on complete inputs for that dataset and seed |
 
-| Input | Location |
-| --- | --- |
-| Per-subject feature files | `dataset/<dataset>/Feature/` |
-| Labels and subject identifiers | `dataset/<dataset>/Label/label.npy` |
-| Clean backbone | `saved_checkpoints/<dataset>_TeCh_seed<seed>_clean.pth` |
+The [loaders](data_provider/data_loader.py) sort filenames in natural order and match them to label rows by position. The first file corresponds to subject ID 1. Keep the feature directory free of unrelated files. Use the same subject splits and preprocessing as the backbone. Model initialization also reads the test split to infer input dimensions and the number of classes.
 
-The main workflow starts from a trained backbone. Use only trusted checkpoints. No medical data, trained weights, external model repositories or experiment outputs are bundled.
+The [main loader](evamc/backbone.py) and [PTB-XL loader](evamc/backbone_ptbxl.py) load model parameters strictly. PTB-XL expects a state dictionary directly. Only load trusted checkpoints. The main loader uses `weights_only=False`.
 
 ## Train and evaluate
 
-With the APAVA data and `saved_checkpoints/APAVA_TeCh_seed42_clean.pth` in place, run the following commands for one seed. These commands train models and write files under `logs/`. Use a fresh working directory for independent runs.
+### One APAVA run
+
+Prepare the APAVA arrays and `saved_checkpoints/APAVA_TeCh_seed42_clean.pth`. Run these commands in order. The first trains initial repair, the second trains DEC with evidence and margin supervision (`EvidenceMargin`), and the third evaluates the saved models.
 
 ~~~bash
 python run.py repair --dataset APAVA --seed 42
@@ -58,41 +68,76 @@ python run.py train --dataset APAVA --seed 42
 python run.py test --dataset APAVA --seed 42
 ~~~
 
-`repair` trains the initial repair network. `train` trains the evidence-conditioned residual module with margin learning (`EvidenceMargin`). The ADFTD and PTB-XL evaluators also load the TopK comparison model. For these datasets, run `python run.py topk --dataset ADFTD --seed 42` after repair, substituting the correct dataset and seed. TopK is a separate control.
+PTB uses the same sequence with `--dataset PTB`. ADFTD and PTB-XL also require the TopK control for evaluation. For example, run the following for ADFTD and substitute `PTB-XL` for the other dataset.
 
-Each root below contains `<dataset>/seed<seed>/`.
+~~~bash
+python run.py repair --dataset ADFTD --seed 42
+python run.py topk --dataset ADFTD --seed 42
+python run.py train --dataset ADFTD --seed 42
+python run.py test --dataset ADFTD --seed 42
+~~~
 
-| Dataset | Repair_best.pth | EvidenceMargin_best.pth | TopK_best.pth |
-| --- | --- | --- | --- |
-| APAVA, PTB | `logs/REPAIR_EXPAND` | `logs/CDC_EXPAND_STAGE1` | Not used |
+Each checkpoint directory below contains `<dataset>/seed<seed>/`.
+
+| Dataset       | Repair_best.pth                | EvidenceMargin_best.pth    | TopK_best.pth      |
+| ------------- | ------------------------------ | -------------------------- | ------------------ |
+| APAVA, PTB    | `logs/REPAIR_EXPAND`           | `logs/CDC_EXPAND_STAGE1`   | Not used           |
 | ADFTD, PTB-XL | `logs/REPAIR_ONLY_INDEPENDENT` | `logs/CDC_EVIDENCE_STAGE1` | `logs/MCDT_STAGE1` |
 
-The default `python run.py test` requires all four datasets and training seeds 42 through 46. It includes a complete-input reference and random channel loss at 10%, 30%, 50% and 70%. Nonzero ratios use mask seeds 2026 through 2030. The evaluator averages masks within each training seed before computing the mean and sample standard deviation across training seeds. One seed yields an undefined standard deviation.
+### Evaluation protocol
 
-The default output directory is `logs/CDC_FOUR_FINAL/`. Read `test_raw.csv` for individual mask runs, `test_by_trainseed.csv` for per-seed metrics, and `test_summary.csv` for Macro-F1, accuracy and AUROC in percent. The evaluator can reuse existing per-seed files. When changing the protocol, use a fresh output directory.
+The [default test protocol](evamc/protocol.py) uses complete inputs and 10%, 30%, 50% and 70% missing channels. Each nonzero ratio uses mask seeds 2026 through 2030. The number of missing channels is rounded to an integer. Run `python run.py test` without filters only after preparing all four datasets and training seeds 42 through 46.
+
+The [evaluator](evamc/evaluate.py) writes three files under `logs/CDC_FOUR_FINAL/`.
+
+| File                    | Contents                                                     |
+| ----------------------- | ------------------------------------------------------------ |
+| `test_raw.csv`          | Metrics per dataset, method, training seed, missing ratio and mask seed |
+| `test_by_trainseed.csv` | Averages over mask seeds for each training seed              |
+| `test_summary.csv`      | Mean and sample standard deviation across training seeds for Macro-F1, accuracy and AUROC in percent |
+
+A single training seed yields an undefined standard deviation. A warning about a missing historical control CSV concerns only the optional comparison with earlier runs.
+
+**Use a new output directory when changing checkpoints, variants, ratios or seeds.** The evaluator can reuse existing per-seed results. For example, to run just the four missing ratios on APAVA, use a fresh path.
 
 ~~~bash
 python -m evamc.evaluate --datasets APAVA --seeds 42 --ratios 0.1 0.3 0.5 0.7 --variant EvidenceMargin --outdir logs/apava_seed42_new
 ~~~
 
-The optional historical control CSV is omitted. A missing-CSV warning only describes that additional comparison.
+## Figure 2
+
+The [APAVA diagnostics](analysis/fig2_motivation_v1.py) compare reconstruction error with classification margin gain, measure how pooling shifts the channel representation and evaluate how the temporal branch changes each sample's margin.
+
+- **Existing summary** — Run the final plotting command below.
+- **Existing per-seed CSVs** — Run `python run.py study fig2-analysis --execute --mode summary` first. It reads `seed42_raw.csv` through `seed46_raw.csv` in `logs/FIG2_MOTIVATION_FINAL_V1/`.
+- **New diagnostics** — Prepare APAVA backbone, repair and EvidenceMargin checkpoints for seeds 42 through 46. Use CUDA and run the following command. The project root on `PYTHONPATH` lets the per-seed worker processes import the local modules.
+
+~~~bash
+PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" python run.py study fig2-analysis --execute --mode all
+~~~
+
+The [plotting script](experiments/plot_figure2_paper.py) reads `logs/FIG2_MOTIVATION_FINAL_V1/figure2_summary.csv` and writes PDF, SVG and PNG files to the adjacent `paper/` directory. It stops if the summary is missing or invalid.
+
+~~~bash
+python run.py study fig2-plot --execute
+~~~
 
 ## Additional studies
 
-Use `python run.py study` to list the entries included in this copy. A study command previews the underlying module by default. Put `--execute` directly after the study name to run it. Check each script's input files, output directories and arguments first. Some efficiency scripts launch training jobs.
+Use `python run.py study` to list the 25 available entries. A study command previews the underlying module by default. Put `--execute` directly after the study name to run it. Check each script's input files, output directories and arguments first. Some efficiency scripts launch training jobs.
 
-| Topic | Entry names |
-| --- | --- |
-| Component removal and individual modules | `removal`, `ablation` |
-| Evidence conditioning and margin learning | `dec-train`, `dec-test` |
-| Diagnostics and plots | `fig2`, `fig2-v2`, `fig2-analysis`, `fig2-plot` |
-| Hyperparameter sensitivity | `sensitivity`, `aligned`, `sensitivity-plot` |
-| Structured missingness | `structured`, `structured-10` |
-| External comparisons | `baselines`, `former-timemil`, `random`, `random-four` |
-| Efficiency | `efficiency`, `efficiency-all`, `flops`, `params`, `params-mamba`, `cost` |
-| Event classification | `p300-prepare`, `p300` |
+| Topic                                     | Entry names                                                  |
+| ----------------------------------------- | ------------------------------------------------------------ |
+| Component removal and individual modules  | `removal`, `ablation`                                        |
+| Evidence conditioning and margin learning | `dec-train`, `dec-test`                                      |
+| Diagnostics and plots                     | `fig2`, `fig2-v2`, `fig2-analysis`, `fig2-plot`              |
+| Hyperparameter sensitivity                | `sensitivity`, `aligned`, `sensitivity-plot`                 |
+| Structured missingness                    | `structured`, `structured-10`                                |
+| External comparisons                      | `baselines`, `former-timemil`, `random`, `random-four`       |
+| Efficiency                                | `efficiency`, `efficiency-all`, `flops`, `params`, `params-mamba`, `cost` |
+| Event classification                      | `p300-prepare`, `p300`                                       |
 
-For the DEC study, choose `PlainCE`, `PlainMargin`, `EvidenceCE` or `EvidenceMargin`. Use a different evaluation output directory for each variant.
+The `dec-train` entry covers APAVA and PTB. For ADFTD or PTB-XL use `python -m evamc.train_adftd_ptbxl` with the same dataset, seed and variant options. Choose `PlainCE`, `PlainMargin`, `EvidenceCE` or `EvidenceMargin`. Use a different evaluation output directory for each variant.
 
 ~~~bash
 python run.py study dec-train --dry-run --dataset APAVA --seed 42 --variant PlainCE
@@ -125,15 +170,26 @@ The `cost` study can launch training jobs. It uses the regular repair modules wi
 
 ### P300
 
-The standalone study expects `P300_event_dataset.npz` with train, validation and test windows, labels and shared channel masks. Its default location is `dataset/P300_EvAMC_prepared/P300_EvAMC/`. Replace the source directory in the example with the location of the extracted P300 workbooks. Install the optional dependencies before preparation. The P300 study uses its own trial splits.
+The standalone study expects `P300_event_dataset.npz` with train, validation and test windows, labels and shared channel masks. Its default location is `dataset/P300_EvAMC_prepared/P300_EvAMC/`. Replace the source directory in the example with the location of the extracted P300 workbooks. Install the optional dependencies before preparation. The P300 study splits complete character trials within subjects. The second command previews the study. Replace `--dry-run` with `--execute` to start training.
 
 ~~~bash
 python run.py study p300-prepare --execute --root /path/to/P300 --out dataset/P300_EvAMC_prepared/P300_EvAMC
 python run.py study p300 --dry-run --seeds 42 43 44 45 46
 ~~~
 
-For a quick check, use `--smoke` with P300 or `--phase smoke` with the structured and ablation studies. The ablation study requires an explicit phase. Generated smoke logs and intermediate outputs are excluded.
+For a quick check with prepared data, use `--smoke` with P300 or `--phase smoke` with the structured and ablation studies. The ablation study requires an explicit phase. Generated smoke logs and intermediate outputs are excluded.
 
-## Attribution and permissions
+## Citation
 
-This work builds on [TeCh](https://github.com/Levi-Ackman/TeCh) by Yu et al. ([ICLR 2026 paper](https://openreview.net/forum?id=oZJFY2BQt2)). TeCh acknowledges [Medformer](https://github.com/DL4mHealth/Medformer) by Wang et al. (NeurIPS 2024). See [third-party notices](THIRD_PARTY_NOTICES.md) for the scope of these acknowledgments and the release status.
+When referencing this implementation, cite **EvA-MC, Evidence-Aware Medical Time Series Classification under Whole-Channel Missingness** and include the repository URL and the commit you used. To link to an exact version, open the commit on GitHub and copy its URL.
+
+### Acknowledgments
+
+EvA-MC builds on [TeCh](https://github.com/Levi-Ackman/TeCh), which credits [Medformer](https://github.com/DL4mHealth/Medformer). Please cite the upstream work relevant to your use.
+
+- Guoqi Yu et al. [Decentralized Attention Fails Centralized Signals: Rethinking Transformers for Medical Time Series](https://openreview.net/forum?id=oZJFY2BQt2). ICLR 2026.
+- Yihe Wang et al. [Medformer: A Multi-Granularity Patching Transformer for Medical Time-Series Classification](https://github.com/DL4mHealth/Medformer). NeurIPS 2024.
+
+## Licensing
+
+See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and the scope of permissions. The [Medformer MIT license](LICENSES/Medformer.txt) applies to the material it covers. This repository does not include a project-wide license. Datasets, checkpoints, experiment outputs and external baseline repositories are distributed separately or must be generated locally.
