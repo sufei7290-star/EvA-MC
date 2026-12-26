@@ -1,12 +1,12 @@
 # Third-party notices
 
-## Release status
+## Scope of permissions
 
-This directory is a private release candidate. No project-wide license is granted by this notice. Confirm permission to redistribute the upstream files and modifications before publication. Record the exact upstream revisions and any permissions you have received, then choose terms for the original EvA-MC contributions.
+The EvA-MC maintainers obtained permission to redistribute the modified TeCh code included in this repository. This permission does not establish a project-wide license for EvA-MC. No additional rights are granted by this notice. Contact the relevant rights holders for reuse beyond the applicable terms.
 
 ## TeCh
 
-The backbone, encoder layers, data utilities and experiment infrastructure build on [Levi-Ackman/TeCh](https://github.com/Levi-Ackman/TeCh). This version adds whole-channel masking, compensation and experiment-specific training and evaluation paths. The inspected upstream repository root and README did not identify an explicit software license for TeCh. The link to the paper is a citation and does not establish redistribution rights.
+The backbone, encoder layers, data utilities and experiment infrastructure build on [Levi-Ackman/TeCh](https://github.com/Levi-Ackman/TeCh). This version adds whole-channel masking, compensation and experiment-specific training and evaluation paths.
 
 Guoqi Yu, Juncheng Wang, Chen Yang, Jing Qin, Angelica I. Aviles-Rivero and Shujun Wang. [Decentralized Attention Fails Centralized Signals: Rethinking Transformers for Medical Time Series](https://openreview.net/forum?id=oZJFY2BQt2). ICLR, 2026.
 
