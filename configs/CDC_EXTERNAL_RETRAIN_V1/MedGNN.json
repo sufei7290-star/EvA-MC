@@ -1,0 +1,9 @@
+{
+  "d_model": 128,
+  "d_ff": 256,
+  "e_layers": 2,
+  "n_heads": 4,
+  "resolution_list": "2,4,6,8",
+  "nodedim": 10,
+  "dropout": 0.1
+}

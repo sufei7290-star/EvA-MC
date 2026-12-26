@@ -1,0 +1,26 @@
+{
+  "patch_size": 8,
+  "patch_stride": 4,
+  "num_blocks": [
+    1,
+    1
+  ],
+  "large_size": [
+    13,
+    13
+  ],
+  "small_size": [
+    5,
+    5
+  ],
+  "dims": [
+    32,
+    64
+  ],
+  "dw_dims": [
+    32,
+    64
+  ],
+  "ffn_ratio": 1,
+  "dropout": 0.1
+}

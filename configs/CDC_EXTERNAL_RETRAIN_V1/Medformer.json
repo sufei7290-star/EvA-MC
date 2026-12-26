@@ -1,0 +1,8 @@
+{
+  "d_model": 128,
+  "d_ff": 256,
+  "e_layers": 6,
+  "n_heads": 8,
+  "patch_len_list": "2,4,8",
+  "dropout": 0.1
+}

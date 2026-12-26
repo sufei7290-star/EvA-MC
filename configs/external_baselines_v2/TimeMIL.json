@@ -1,0 +1,7 @@
+{
+  "mDim": 128,
+  "dropout": 0.2,
+  "warmup_epochs": 10,
+  "dropout_patch": 0.0,
+  "loss": "BCEWithLogits"
+}
