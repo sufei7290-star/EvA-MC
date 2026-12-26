@@ -8,33 +8,7 @@ from matplotlib.ticker import MultipleLocator
 
 ROOT = Path("logs/FIG2_MOTIVATION_FINAL_V1")
 OUT = ROOT / "paper"
-OUT.mkdir(parents=True, exist_ok=True)
 
-# 来自已完成的 Figure 2 终端 SUMMARY
-# 顺序分别对应 10%、30%、50%、70% 缺失率
-DEFAULT = {
-    "ratio": np.array([10, 30, 50, 70], dtype=float),
-    "rho": np.array([
-        0.0508, 0.0958, 0.1119, 0.1220
-    ]),
-    "osp": np.array([
-        0.1972, 0.3489, 0.5141, 0.7497
-    ]),
-    "naive": np.array([
-        0.2450, 0.4472, 0.6289, 0.8034
-    ]),
-    "positive": np.array([
-        0.5106, 0.5620, 0.6111, 0.6638
-    ]),
-    "negative": np.array([
-        0.4894, 0.4380, 0.3889, 0.3362
-    ]),
-    "margin": np.array([
-        -0.0072, -0.2012, -0.7155, -1.7228
-    ]),
-}
-
-# 使用明确命名的列，防止误读原始逐样本 CSV
 COLUMN_MAP = {
     "rho": "rho_recon_vs_margin_mean",
     "osp": "mean_shift_osp_relL2_mean",
@@ -44,54 +18,49 @@ COLUMN_MAP = {
     "margin": "mean_q_minus_alpha1_margin_mean",
 }
 
-def load_summary():
-    required = set(COLUMN_MAP.values())
+SUMMARY = ROOT / "figure2_summary.csv"
 
-    for path in sorted(ROOT.glob("*.csv")):
-        with path.open(
-            encoding="utf-8-sig", newline=""
-        ) as f:
-            reader = csv.DictReader(f)
-            headers = set(reader.fieldnames or [])
 
-            if not required.issubset(headers):
-                continue
-            if "ratio" not in headers:
-                continue
-
-            rows = list(reader)
-
-        if len(rows) != 4:
-            continue
-
-        rows.sort(key=lambda r: float(r["ratio"]))
-        ratios = np.array(
-            [float(r["ratio"]) for r in rows]
+def load_summary(path):
+    """Use only the summary written by analysis/fig2_motivation_v1.py."""
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Missing Figure 2 summary: {path}. "
+            "If all five raw seed files are available, run "
+            "python run.py study fig2-analysis --execute --mode summary "
+            "from the project root."
         )
-        if np.max(ratios) <= 1:
-            ratios *= 100
 
-        if not np.allclose(
-            ratios, [10, 30, 50, 70]
-        ):
-            continue
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        required = {"ratio", *COLUMN_MAP.values()}
+        missing = required.difference(reader.fieldnames or ())
+        if missing:
+            raise ValueError(f"{path}: missing columns: {sorted(missing)}")
+        rows = list(reader)
 
-        data = {"ratio": ratios}
-        for key, column in COLUMN_MAP.items():
-            data[key] = np.array([
-                float(row[column]) for row in rows
-            ])
+    if len(rows) != 4:
+        raise ValueError(f"{path}: expected one row for each of four missing ratios.")
+    try:
+        rows.sort(key=lambda row: float(row["ratio"]))
+        ratios = np.array([float(row["ratio"]) for row in rows])
+        data = {
+            key: np.array([float(row[column]) for row in rows])
+            for key, column in COLUMN_MAP.items()
+        }
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{path}: invalid numeric value in the summary.") from exc
 
-        print("[SOURCE] CSV:", path)
-        return data
+    if np.max(ratios) <= 1:
+        ratios *= 100
+    if not np.allclose(ratios, [10, 30, 50, 70]):
+        raise ValueError(f"{path}: expected missing ratios of 10%, 30%, 50% and 70%.")
+    data["ratio"] = ratios
+    print("[SOURCE] CSV:", path)
+    return data
 
-    print(
-        "[SOURCE] Previously reported "
-        "five-seed Figure 2 summary"
-    )
-    return DEFAULT
 
-d = load_summary()
+d = load_summary(SUMMARY)
 x = d["ratio"]
 
 # 数据有效性检查
@@ -300,6 +269,7 @@ fig.subplots_adjust(
     wspace=0.36
 )
 
+OUT.mkdir(parents=True, exist_ok=True)
 base = OUT / "Figure2_Motivation_Paper"
 
 fig.savefig(
